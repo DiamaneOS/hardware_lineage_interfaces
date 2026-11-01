@@ -20,6 +20,7 @@
 #include "PowerSessionManager.h"
 
 #include <android-base/file.h>
+#include <android-base/properties.h>
 #include <log/log.h>
 #include <powerhal_flags.h>
 #include <private/android_filesystem_config.h>
@@ -42,6 +43,9 @@ namespace pixel {
 
 constexpr char kGameModeName[] = "GAME";
 constexpr int32_t kBGRampupVal = 1;
+// Keep profile application and removal on the same backend for the HAL lifetime.
+const bool kUseAdpfTaskProfiles =
+        ::android::base::GetBoolProperty("vendor.powerhal.adpf_task_profiles", true);
 // The frame number threshold to decide whether upload a metric session.
 // It's intended to avoid uploading the metric session with just few frames.
 static constexpr int32_t kNumOfFramesThreshold = 20;
@@ -181,9 +185,11 @@ void PowerSessionManager<HintManagerT>::removePowerSession(int64_t sessionId) {
         mSessionTaskMap.remove(sessionId);
     }
 
-    for (auto tid : removedThreads) {
-        if (!SetTaskProfiles(tid, profiles)) {
-            ALOGE("Failed to remove task profiles for tid:%d", tid);
+    if (!profiles.empty()) {
+        for (auto tid : removedThreads) {
+            if (!SetTaskProfiles(tid, profiles)) {
+                ALOGE("Failed to remove task profiles for tid:%d", tid);
+            }
         }
     }
 
@@ -214,15 +220,19 @@ void PowerSessionManager<HintManagerT>::setThreadsFromPowerSession(
     }
 
     auto profiles = getSessionTaskProfiles(sessionId, true);
-    for (auto tid : addedThreads) {
-        if (!SetTaskProfiles(tid, profiles)) {
-            ALOGE("Failed to set task profiles for tid:%d", tid);
+    if (!profiles.empty()) {
+        for (auto tid : addedThreads) {
+            if (!SetTaskProfiles(tid, profiles)) {
+                ALOGE("Failed to set task profiles for tid:%d", tid);
+            }
         }
     }
     profiles = getSessionTaskProfiles(sessionId, false);
-    for (auto tid : removedThreads) {
-        if (!SetTaskProfiles(tid, profiles)) {
-            ALOGE("Failed to remove task profiles for tid:%d", tid);
+    if (!profiles.empty()) {
+        for (auto tid : removedThreads) {
+            if (!SetTaskProfiles(tid, profiles)) {
+                ALOGE("Failed to remove task profiles for tid:%d", tid);
+            }
         }
     }
     forceSessionActive(sessionId, wasActive);
@@ -252,6 +262,7 @@ bool PowerSessionManager<HintManagerT>::areAllSessionsTimeout() {
 template <class HintManagerT>
 void PowerSessionManager<HintManagerT>::dumpToFd(int fd) {
     std::ostringstream dump_buf;
+    dump_buf << "ADPF session task profiles enabled: " << kUseAdpfTaskProfiles << "\n";
     dump_buf << "========== Begin PowerSessionManager ADPF list ==========\n";
     std::lock_guard<std::mutex> lock(mSessionTaskMapMutex);
     mSessionTaskMap.forEachSessionValTasks(
@@ -706,6 +717,9 @@ void PowerSessionManager<HintManagerT>::updateHboostStatistics(int64_t sessionId
 template <class HintManagerT>
 std::vector<std::string> PowerSessionManager<HintManagerT>::getSessionTaskProfiles(int64_t sessionId,
                                                                      bool isSetProfile) const {
+    if (!kUseAdpfTaskProfiles) {
+        return {};
+    }
     auto sessValPtr = mSessionTaskMap.findSession(sessionId);
     if (isSetProfile) {
         if (nullptr == sessValPtr) {
